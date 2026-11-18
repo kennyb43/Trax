@@ -12,7 +12,7 @@
   const OPTION_ORDER = [0, 1, 2, 4, 3, 5];        // cycle order for the ghost tile: straights, then curves clockwise
   const LEVEL_NAME = { easy: 'Easy', medium: 'Medium', hard: 'Hard' };
   const LEVELS = ['easy', 'medium', 'hard'];
-  const THINK_MS = { medium: 3000, hard: 5000 };   // thinking budgets per move
+  const THINK_MS = { medium: 3000, hard: 7000 };   // thinking budgets per move (Hard's comes from the Options setting)
   // Levels were renumbered when the old Easy was dropped; map names saved by earlier versions.
   const LEGACY_LEVEL = { easy: 'easy', medium: 'easy', hard: 'medium', expert: 'hard' };
   const MIN_THINK_MS = 450;                        // so the computer's reply doesn't feel instantaneous
@@ -24,7 +24,7 @@
 
   // ---------------------------------------------------------------- settings
   const DEFAULTS = { control: 'arrows', forced: 'animated', sound: true, coords: true, white: 'human', red: 'medium',
-    randomColours: false, variant: 'standard', version: 2 };
+    randomColours: false, variant: 'standard', hardMs: 7000, version: 2 };
   const settings = Object.assign({}, DEFAULTS, migrateSettings(load('trax.settings')));
   function load(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }
   function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage unavailable */ } }
@@ -72,12 +72,14 @@
   function makeWorker() {
     try {
       const analystSrc = typeof TraxAnalystModule === 'function' ? TraxAnalystModule.toString() : 'function TraxAnalystModule() { return null; }';
-      const src = `${TraxEngineModule.toString()}\n${TraxAIModule.toString()}\n${analystSrc}\n` +
+      const bookSrc = typeof TraxOpeningBookModule === 'function' ? TraxOpeningBookModule.toString() : 'function TraxOpeningBookModule() { return \'\'; }';
+      const src = `${TraxEngineModule.toString()}\n${TraxAIModule.toString()}\n${analystSrc}\n${bookSrc}\n` +
         `const E = TraxEngineModule(); const AI = TraxAIModule(E);\n` +
         `let Analyst = null; try { Analyst = TraxAnalystModule(); } catch (e) { Analyst = null; }\n` +
+        `let Book = null; try { Book = AI.buildBook(TraxOpeningBookModule()); } catch (e) { Book = null; }\n` +
         `onmessage = ev => { const d = ev.data; const b = new E.Board(d.variant);\n` +
         `  for (const [x, y, t] of d.tiles) b._put(x, y, t);\n` +
-        `  const r = AI.chooseMove(b, d.color, d.level, d.timeMs, { analyst: Analyst, notations: d.notations });\n` +
+        `  const r = AI.chooseMove(b, d.color, d.level, d.timeMs, { analyst: Analyst, book: Book, notations: d.notations });\n` +
         `  postMessage({ id: d.id, result: r }); };`;
       const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
       const w = new Worker(url);
@@ -92,6 +94,8 @@
   const localAI = TraxAIModule(E);
   let localAnalyst = null;
   try { localAnalyst = typeof TraxAnalystModule === 'function' ? TraxAnalystModule() : null; } catch (e) { localAnalyst = null; }
+  let localBook = null;
+  try { localBook = typeof TraxOpeningBookModule === 'function' ? localAI.buildBook(TraxOpeningBookModule()) : null; } catch (e) { localBook = null; }
 
   // UI level -> search routine in ai.js.
   const AI_LEVEL = { easy: 'easy', medium: 'medium', hard: 'hard' };
@@ -99,12 +103,12 @@
   function requestAIMove() {
     const id = ++aiToken;
     const msg = { id, variant: game.variant, tiles: game.board.tiles(), notations: game.moves.map(m => m.notation),
-      color: game.toMove, level: AI_LEVEL[players[game.toMove]], timeMs: THINK_MS[players[game.toMove]] || 3000 };
+      color: game.toMove, level: AI_LEVEL[players[game.toMove]], timeMs: players[game.toMove] === 'hard' ? +settings.hardMs || THINK_MS.hard : THINK_MS[players[game.toMove]] || 3000 };
     if (worker) worker.postMessage(msg);
     else setTimeout(() => {
       const b = new E.Board(msg.variant);
       for (const [x, y, t] of msg.tiles) b._put(x, y, t);
-      onAIResult(id, localAI.chooseMove(b, msg.color, msg.level, msg.timeMs, { analyst: localAnalyst, notations: msg.notations }));
+      onAIResult(id, localAI.chooseMove(b, msg.color, msg.level, msg.timeMs, { analyst: localAnalyst, book: localBook, notations: msg.notations }));
     }, 30);
     return id;
   }
@@ -805,6 +809,10 @@
   }
 
   const optControl = $('optControl'), optForced = $('optForced'), optSound = $('optSound'), optCoords = $('optCoords');
+  const optHardTime = $('optHardTime');
+  optHardTime.value = String(settings.hardMs);
+  if (!optHardTime.value) { settings.hardMs = DEFAULTS.hardMs; optHardTime.value = String(DEFAULTS.hardMs); }
+  optHardTime.addEventListener('change', () => { settings.hardMs = +optHardTime.value; saveSettings(); });
   optControl.value = settings.control; optForced.value = settings.forced;
   optSound.checked = settings.sound; optCoords.checked = settings.coords;
   TraxSound.setEnabled(settings.sound);
